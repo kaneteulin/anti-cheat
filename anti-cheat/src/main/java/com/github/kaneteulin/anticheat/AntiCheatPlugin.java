@@ -80,6 +80,7 @@ public final class AntiCheatPlugin extends JavaPlugin implements Listener {
         backup = new Backup(this);
         backup.schedule();
 
+        violations.recordSeeds(); // 기존 로그에 월드 시드 추가
         violations.tickDate(); // 오늘 날짜 로그 파일
         getServer().getScheduler().runTaskTimer(this, this::everySecond, 20L, 20L);
     }

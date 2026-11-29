@@ -17,6 +17,7 @@ import java.nio.file.StandardOpenOption;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.Locale;
@@ -24,6 +25,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.logging.Level;
+import java.util.stream.Collectors;
 
 /**
  * 위반 점수 관리와 알림. 처벌은 하지 않는다.
@@ -133,17 +135,76 @@ public final class Violations {
         return new File(plugin.getDataFolder(), "logs/violations-" + date + ".log");
     }
 
-    /** 1초마다 호출: 날짜가 바뀌면(자정) 그날의 빈 로그 파일을 바로 만든다 */
+    /** 1초마다 호출: 날짜가 바뀌면(자정) 맨 위에 월드 시드만 적힌 그날의 로그 파일을 바로 만든다 */
     void tickDate() {
         File file = logFile(LocalDate.now());
-        if (!file.exists()) {
+        try {
+            createLogFile(file);
+        } catch (IOException | GeneralSecurityException e) {
+            plugin.getLogger().log(Level.WARNING, "Failed to create " + file, e);
+        }
+    }
+
+    /** 로그 파일이 없으면 만들고 맨 위에 월드 시드를 암호화해서 적는다 */
+    private void createLogFile(File file) throws IOException, GeneralSecurityException {
+        LogCipher logCipher = cipher();
+        if (logCipher == null || file.exists()) {
+            return;
+        }
+        String seedLine = logCipher.seal(seedRecord(file, "파일 생성 시 기록"));
+        file.getParentFile().mkdirs();
+        Files.write(file.toPath(), List.of(seedLine), StandardCharsets.UTF_8, StandardOpenOption.CREATE_NEW);
+        logCipher.startNewFile(); // 실행 중에 파일이 지워졌다가 다시 만들어져도 KEY 줄을 다시 씀
+    }
+
+    /**
+     * 서버가 켜질 때 한 번 호출: 시드가 없는 예전 로그(날짜별 로그, 옛 violations.log) 맨 위에 시드를 넣는다.
+     * 오늘 파일에 이미 있으면, 재시작하면서 월드가 바뀌었는지 알 수 있도록 시드를 한 줄 더 남긴다.
+     */
+    void recordSeeds() {
+        LogCipher logCipher = cipher();
+        if (logCipher == null) {
+            return;
+        }
+
+        List<File> files = new ArrayList<>();
+        files.add(new File(plugin.getDataFolder(), "violations.log"));
+        File[] daily = new File(plugin.getDataFolder(), "logs").listFiles((dir, name) -> name.endsWith(".log"));
+        if (daily != null) {
+            files.addAll(List.of(daily));
+        }
+
+        File today = logFile(LocalDate.now());
+        int added = 0;
+        for (File file : files) {
+            if (!file.isFile()) {
+                continue;
+            }
             try {
-                file.getParentFile().mkdirs();
-                file.createNewFile();
-            } catch (IOException e) {
-                plugin.getLogger().log(Level.WARNING, "Failed to create " + file, e);
+                if (!LogSeed.present(file.toPath())) {
+                    LogSeed.prepend(file.toPath(), logCipher.seal(seedRecord(file, "기존 로그에 나중에 추가")));
+                    added++;
+                } else if (file.equals(today)) {
+                    Files.write(file.toPath(), List.of(logCipher.seal(seedRecord(file, "서버 시작"))),
+                            StandardCharsets.UTF_8, StandardOpenOption.APPEND);
+                }
+            } catch (IOException | GeneralSecurityException e) {
+                // 원본은 그대로 남아 있고, 다음에 서버를 켤 때 다시 시도한다
+                plugin.getLogger().log(Level.WARNING, "Failed to add world seed to " + file, e);
             }
         }
+        if (added > 0) {
+            plugin.getLogger().info("기존 로그 " + added + "개의 맨 위에 월드 시드를 암호화해서 추가했습니다.");
+        }
+    }
+
+    /** 시드 줄의 내용. 언제, 어떤 상황에서, 어느 파일에 적었는지도 함께 남긴다 */
+    private static String seedRecord(File file, String reason) {
+        String seeds = Bukkit.getWorlds().stream()
+                .map(world -> world.getName() + "=" + world.getSeed())
+                .collect(Collectors.joining(", "));
+        return "# 월드 시드: " + seeds + " (" + reason + ", 기록 시각 " + LocalDateTime.now().format(TIME)
+                + ", 파일 " + file.getName() + ")";
     }
 
     private void log(String line) {
@@ -161,8 +222,8 @@ public final class Violations {
                 logDate = date;
                 logCipher.startNewFile(); // 새 날짜 파일에는 해독용 KEY 줄을 다시 씀
             }
+            createLogFile(file);
             List<String> lines = logCipher.encrypt(record);
-            file.getParentFile().mkdirs();
             Files.write(file.toPath(), lines, StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
         } catch (IOException | GeneralSecurityException e) {
             plugin.getLogger().log(Level.WARNING, "Failed to write violations.log", e);

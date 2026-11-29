@@ -64,18 +64,20 @@ public class DecryptLog {
         for (String line : Files.readAllLines(file, StandardCharsets.UTF_8)) {
             lineNumber++;
             try {
-                if (line.startsWith("KEY ")) {
-                    Cipher rsa = Cipher.getInstance("RSA/ECB/OAEPWithSHA-256AndMGF1Padding");
-                    rsa.init(Cipher.DECRYPT_MODE, privateKey);
-                    session = new SecretKeySpec(rsa.doFinal(Base64.getDecoder().decode(line.substring(4))), "AES");
+                if (line.startsWith("SEED ")) {
+                    // 월드 시드: 자기 키를 함께 담은 줄이라 KEY 줄(session)과 관계없음
+                    String[] parts = line.split(" ");
+                    if (parts.length != 3) {
+                        throw new IllegalStateException("SEED 줄의 형식이 잘못됨");
+                    }
+                    out.println(decryptText(unlockKey(parts[1], privateKey), parts[2]));
+                } else if (line.startsWith("KEY ")) {
+                    session = unlockKey(line.substring(4), privateKey);
                 } else if (line.startsWith("LOG ")) {
                     if (session == null) {
                         throw new IllegalStateException("KEY 줄이 없음");
                     }
-                    byte[] data = Base64.getDecoder().decode(line.substring(4));
-                    Cipher aes = Cipher.getInstance("AES/GCM/NoPadding");
-                    aes.init(Cipher.DECRYPT_MODE, session, new GCMParameterSpec(128, Arrays.copyOf(data, 12)));
-                    out.println(new String(aes.doFinal(data, 12, data.length - 12), StandardCharsets.UTF_8));
+                    out.println(decryptText(session, line.substring(4)));
                 } else if (!line.isBlank()) {
                     out.println(line); // 암호화 전 버전의 평문 기록
                 }
@@ -85,5 +87,18 @@ public class DecryptLog {
             }
         }
         return failed;
+    }
+
+    private static SecretKey unlockKey(String base64, PrivateKey privateKey) throws Exception {
+        Cipher rsa = Cipher.getInstance("RSA/ECB/OAEPWithSHA-256AndMGF1Padding");
+        rsa.init(Cipher.DECRYPT_MODE, privateKey);
+        return new SecretKeySpec(rsa.doFinal(Base64.getDecoder().decode(base64)), "AES");
+    }
+
+    private static String decryptText(SecretKey key, String base64) throws Exception {
+        byte[] data = Base64.getDecoder().decode(base64);
+        Cipher aes = Cipher.getInstance("AES/GCM/NoPadding");
+        aes.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, Arrays.copyOf(data, 12)));
+        return new String(aes.doFinal(data, 12, data.length - 12), StandardCharsets.UTF_8);
     }
 }

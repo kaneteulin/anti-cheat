@@ -29,6 +29,9 @@ final class LogCipher {
     private static final String RSA = "RSA/ECB/OAEPWithSHA-256AndMGF1Padding";
     private static final String AES = "AES/GCM/NoPadding";
 
+    /** 월드 시드 줄의 시작 */
+    static final String SEALED_PREFIX = "SEED ";
+
     private final PublicKey publicKey;
     private final SecureRandom random = new SecureRandom();
     private SecretKey sessionKey;
@@ -48,22 +51,39 @@ final class LogCipher {
         List<String> out = new ArrayList<>(2);
 
         if (sessionKey == null) {
-            KeyGenerator generator = KeyGenerator.getInstance("AES");
-            generator.init(256, random);
-            sessionKey = generator.generateKey();
-
-            Cipher rsa = Cipher.getInstance(RSA);
-            rsa.init(Cipher.ENCRYPT_MODE, publicKey);
-            out.add("KEY " + Base64.getEncoder().encodeToString(rsa.doFinal(sessionKey.getEncoded())));
+            SecretKey key = newKey();
+            out.add("KEY " + lockKey(key));
+            sessionKey = key;
         }
 
+        out.add("LOG " + encryptText(sessionKey, line));
+        return out;
+    }
+
+    /** KEY 줄 없이 혼자서 해독할 수 있는 한 줄: "SEED (잠근 키) (암호문)". 파일 어디에 넣어도 다른 줄에 영향이 없다 */
+    String seal(String text) throws GeneralSecurityException {
+        SecretKey key = newKey();
+        return SEALED_PREFIX + lockKey(key) + " " + encryptText(key, text);
+    }
+
+    private SecretKey newKey() throws GeneralSecurityException {
+        KeyGenerator generator = KeyGenerator.getInstance("AES");
+        generator.init(256, random);
+        return generator.generateKey();
+    }
+
+    private String lockKey(SecretKey key) throws GeneralSecurityException {
+        Cipher rsa = Cipher.getInstance(RSA);
+        rsa.init(Cipher.ENCRYPT_MODE, publicKey);
+        return Base64.getEncoder().encodeToString(rsa.doFinal(key.getEncoded()));
+    }
+
+    private String encryptText(SecretKey key, String text) throws GeneralSecurityException {
         byte[] iv = new byte[12];
         random.nextBytes(iv);
         Cipher aes = Cipher.getInstance(AES);
-        aes.init(Cipher.ENCRYPT_MODE, sessionKey, new GCMParameterSpec(128, iv));
-        byte[] encrypted = aes.doFinal(line.getBytes(StandardCharsets.UTF_8));
-
-        out.add("LOG " + Base64.getEncoder().encodeToString(ByteBuffer.allocate(iv.length + encrypted.length).put(iv).put(encrypted).array()));
-        return out;
+        aes.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(128, iv));
+        byte[] encrypted = aes.doFinal(text.getBytes(StandardCharsets.UTF_8));
+        return Base64.getEncoder().encodeToString(ByteBuffer.allocate(iv.length + encrypted.length).put(iv).put(encrypted).array());
     }
 }
